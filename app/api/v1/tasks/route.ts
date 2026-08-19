@@ -26,30 +26,37 @@ export async function POST(request: Request) {
   const database = await ensureDatabase();
   const id = createId("task");
   const now = new Date().toISOString();
-  const dots = clamp(Number(payload.importance_dots ?? 4), 1, 8);
+  const dots = clamp(Math.round(Number(payload.importance_dots ?? 4)), 1, 8);
   const category = payload.category ?? "work";
   const estimatedMinutes = clamp(Number(payload.estimated_minutes ?? 30), 5, 480);
 
-  await database
-    .prepare(`INSERT INTO tasks (
+  const statements: D1PreparedStatement[] = [database.prepare(`INSERT INTO tasks (
       id, title, category, status, importance_dots, importance_score,
       estimated_minutes, scheduled_start_time, scheduled_end_time, app_link,
       created_at, updated_at
-    ) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)`) 
+    ) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)`)
     .bind(
       id,
       title,
       category,
       dots,
-      dots + 0.2,
+      dots,
       estimatedMinutes,
       payload.scheduled_start_time ?? null,
       payload.scheduled_end_time ?? null,
       payload.app_link ?? null,
       now,
       now,
-    )
-    .run();
+    )];
+  if (payload.scheduled_start_time && payload.scheduled_end_time) {
+    statements.push(
+      database.prepare(`INSERT INTO schedule_blocks (
+        id, task_id, title, block_type, start_time, end_time, status, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 'upcoming', ?)`)
+        .bind(createId("block"), id, title, category, payload.scheduled_start_time, payload.scheduled_end_time, now),
+    );
+  }
+  await database.batch(statements);
 
   const task = await database.prepare("SELECT * FROM tasks WHERE id = ?").bind(id).first();
   return json({ task }, { status: 201 });

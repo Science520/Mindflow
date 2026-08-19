@@ -38,6 +38,11 @@ interface R2Bucket {
     value: ReadableStream | ArrayBuffer | ArrayBufferView | Blob | string | null,
     options?: R2PutOptions,
   ): Promise<unknown>;
+  get(key: string): Promise<{
+    body: ReadableStream;
+    size: number;
+    httpMetadata?: { contentType?: string };
+  } | null>;
 }
 
 interface Fetcher {

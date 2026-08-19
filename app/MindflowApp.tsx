@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  ChangeEvent,
   FormEvent,
   useCallback,
   useEffect,
@@ -9,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import Link from "next/link";
 
 type TaskCategory = "work" | "entertainment" | "rest" | "sleep";
 type TaskStatus = "pending" | "in_progress" | "hold" | "completed";
@@ -63,6 +63,16 @@ type ChatMessage = {
   content: string;
 };
 
+type Recording = {
+  id: string;
+  date: string;
+  kind: "startup" | "diary" | "chat";
+  transcript: string | null;
+  file_name: string;
+  duration_seconds: number;
+  created_at: string;
+};
+
 type Suggestion = { label: string; action_text: string };
 
 type BootstrapData = {
@@ -72,8 +82,43 @@ type BootstrapData = {
   diary: Diary | null;
   settings: Record<string, string>;
   messages: ChatMessage[];
+  recordings: Recording[];
   today_theme: string;
 };
+
+const appCatalog = [
+  { label: "Notion", value: "notion://www.notion.so" },
+  { label: "Obsidian", value: "obsidian://open" },
+  { label: "Visual Studio Code", value: "vscode://" },
+  { label: "Figma", value: "https://www.figma.com" },
+  { label: "飞书", value: "https://www.feishu.cn" },
+  { label: "腾讯会议", value: "wemeet://" },
+  { label: "Spotify", value: "spotify:" },
+  { label: "Steam", value: "steam://open/main" },
+  { label: "系统日历", value: "webcal://" },
+];
+
+function formatScore(score: number) {
+  return Number.isInteger(score) ? String(score) : score.toFixed(1);
+}
+
+function timeMinutes(value: string | null) {
+  if (!value || !/^\d{2}:\d{2}$/.test(value)) return null;
+  const [hour, minute] = value.split(":").map(Number);
+  return hour * 60 + minute;
+}
+
+function linkLabel(link: string | null) {
+  if (!link) return "尚未绑定软件或网页";
+  const catalogMatch = appCatalog.find((app) => link.startsWith(app.value));
+  if (catalogMatch) return `打开 ${catalogMatch.label}`;
+  try {
+    const url = new URL(link);
+    return `打开 ${url.hostname.replace(/^www\./, "")}`;
+  } catch {
+    return `打开 ${link.split(":")[0]} 应用`;
+  }
+}
 
 const categoryCopy: Record<TaskCategory, { label: string; mark: string }> = {
   work: { label: "办公", mark: "W" },
@@ -175,15 +220,28 @@ export function MindflowApp() {
   const [clock, setClock] = useState(() => new Date());
   const [eyeCare, setEyeCare] = useState(false);
   const [isListening, setIsListening] = useState(false);
+  const [recordingMode, setRecordingMode] = useState<"startup" | "diary" | null>(null);
+  const [recordingsOpen, setRecordingsOpen] = useState(false);
+  const [recordingBusy, setRecordingBusy] = useState(false);
+  const [editingBlock, setEditingBlock] = useState<ScheduleBlock | null>(null);
+  const [scoreEditing, setScoreEditing] = useState(false);
   const [restRatingTask, setRestRatingTask] = useState<Task | null>(null);
   const [newTask, setNewTask] = useState({
     title: "",
     category: "work" as TaskCategory,
     time: "15:10",
     minutes: 30,
+    appLink: "",
   });
   const startTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const speechRecognitionRef = useRef<{ stop: () => void } | null>(null);
+  const recordingChunksRef = useRef<Blob[]>([]);
+  const recordingTranscriptRef = useRef("");
+  const recordingBaseTextRef = useRef("");
+  const recordingStartedRef = useRef(0);
+  const startupUsedVoiceRef = useRef(false);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -206,9 +264,10 @@ export function MindflowApp() {
   }, [showToast]);
 
   useEffect(() => {
-    void loadData();
+    const initialLoad = setTimeout(() => void loadData(), 0);
     const interval = setInterval(() => setClock(new Date()), 30_000);
     return () => {
+      clearTimeout(initialLoad);
       clearInterval(interval);
       if (startTimer.current) clearTimeout(startTimer.current);
       if (toastTimer.current) clearTimeout(toastTimer.current);
@@ -220,10 +279,19 @@ export function MindflowApp() {
     [data],
   );
 
-  const visibleTasks = useMemo(() => {
-    const tasks = data?.tasks.filter((task) => ["work", "rest", "sleep"].includes(task.category)) || [];
-    return expandedTasks ? tasks : tasks.slice(0, 4);
-  }, [data, expandedTasks]);
+  const upcomingTasks = useMemo(() => {
+    const now = clock.getHours() * 60 + clock.getMinutes();
+    return data?.tasks.filter((task) => {
+      if (!["work", "rest", "sleep"].includes(task.category)) return false;
+      const end = timeMinutes(task.scheduled_end_time);
+      return end === null || end >= now;
+    }) || [];
+  }, [clock, data]);
+
+  const visibleTasks = useMemo(
+    () => expandedTasks ? upcomingTasks : upcomingTasks.slice(0, 4),
+    [expandedTasks, upcomingTasks],
+  );
 
   const reminderTasks = useMemo(
     () => [...(data?.tasks || [])].sort((a, b) => b.importance_score - a.importance_score).slice(0, 5),
@@ -235,7 +303,18 @@ export function MindflowApp() {
     [data],
   );
 
-  function startDay() {
+  async function startDay() {
+    if (recordingMode === "startup") stopRecording();
+    if (!startupUsedVoiceRef.current && startupNote.trim()) {
+      try {
+        await requestJson("/api/v1/diary/entries", {
+          method: "POST",
+          body: JSON.stringify({ content: startupNote, source: "startup_text" }),
+        });
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : "现在的状态没有保存");
+      }
+    }
     setPhase("loading");
     startTimer.current = setTimeout(() => setPhase("main"), 1450);
   }
@@ -243,7 +322,7 @@ export function MindflowApp() {
   async function updateImportance(task: Task, dots: number) {
     setData((current) => current ? {
       ...current,
-      tasks: current.tasks.map((item) => item.id === task.id ? { ...item, importance_dots: dots, importance_score: dots + 0.1 } : item),
+      tasks: current.tasks.map((item) => item.id === task.id ? { ...item, importance_dots: dots, importance_score: dots } : item),
     } : current);
     try {
       const result = await requestJson<{ task: Task }>(`/api/v1/tasks/${task.id}/importance`, {
@@ -296,7 +375,8 @@ export function MindflowApp() {
       showToast("这项安排还没有绑定快捷入口");
       return;
     }
-    window.open(task.app_link, "_blank", "noopener,noreferrer");
+    if (/^https?:/i.test(task.app_link)) window.open(task.app_link, "_blank", "noopener,noreferrer");
+    else window.location.assign(task.app_link);
   }
 
   async function addTask(event: FormEvent) {
@@ -314,9 +394,10 @@ export function MindflowApp() {
           scheduled_start_time: newTask.time,
           scheduled_end_time: end.toTimeString().slice(0, 5),
           estimated_minutes: newTask.minutes,
+          app_link: newTask.appLink.trim() || null,
         }),
       });
-      setNewTask({ title: "", category: "work", time: "15:10", minutes: 30 });
+      setNewTask({ title: "", category: "work", time: "15:10", minutes: 30, appLink: "" });
       showToast("已加入今天，排程会自动保持松弛度。");
       await loadData();
     } catch (error) {
@@ -328,7 +409,7 @@ export function MindflowApp() {
     try {
       const result = await requestJson<{ diary: Diary }>("/api/v1/diary", {
         method: "PATCH",
-        body: JSON.stringify({ user_written_content: diaryDraft }),
+        body: JSON.stringify({ user_written_content: diaryDraft, source: "diary_text" }),
       });
       setData((current) => current ? { ...current, diary: result.diary } : current);
       showToast("今天的原话和 AI 档案都已保存");
@@ -337,19 +418,89 @@ export function MindflowApp() {
     }
   }
 
-  async function uploadAudio(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    if (!file) return;
+  async function uploadRecording(blob: Blob, mode: "startup" | "diary", transcript: string, durationSeconds: number) {
     const form = new FormData();
-    form.append("audio", file);
+    form.append("audio", blob, `mindflow-${mode}.${blob.type.includes("mp4") ? "m4a" : "webm"}`);
+    form.append("kind", mode);
+    form.append("transcript", transcript);
+    form.append("duration_seconds", String(durationSeconds));
+    setRecordingBusy(true);
     try {
-      await requestJson("/api/v1/diary/audio", { method: "POST", body: form });
-      showToast("原音已放入今天的记忆档案");
+      await requestJson("/api/v1/recordings", { method: "POST", body: form });
+      showToast(transcript ? "录音和转写已存入今天的档案" : "录音已保存；当前浏览器没有返回转写");
       await loadData();
     } catch (error) {
-      showToast(error instanceof Error ? error.message : "音频没有上传");
+      showToast(error instanceof Error ? error.message : "录音没有保存");
+    } finally {
+      setRecordingBusy(false);
     }
-    event.target.value = "";
+  }
+
+  function stopRecording() {
+    speechRecognitionRef.current?.stop();
+    speechRecognitionRef.current = null;
+    if (mediaRecorderRef.current?.state === "recording") mediaRecorderRef.current.stop();
+  }
+
+  async function toggleRecording(mode: "startup" | "diary") {
+    if (recordingMode) {
+      stopRecording();
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || !("MediaRecorder" in window)) {
+      showToast("当前浏览器不能直接录音，请检查麦克风权限");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      recordingChunksRef.current = [];
+      recordingTranscriptRef.current = "";
+      recordingBaseTextRef.current = mode === "startup" ? startupNote : diaryDraft;
+      recordingStartedRef.current = Date.now();
+      if (mode === "startup") startupUsedVoiceRef.current = true;
+      recorder.ondataavailable = (event) => { if (event.data.size) recordingChunksRef.current.push(event.data); };
+      recorder.onstop = () => {
+        const duration = Math.max(1, Math.round((Date.now() - recordingStartedRef.current) / 1000));
+        const blob = new Blob(recordingChunksRef.current, { type: recorder.mimeType || "audio/webm" });
+        stream.getTracks().forEach((track) => track.stop());
+        const transcript = recordingTranscriptRef.current.trim();
+        setRecordingMode(null);
+        setIsListening(false);
+        void uploadRecording(blob, mode, transcript, duration);
+      };
+      recorder.start();
+      mediaRecorderRef.current = recorder;
+      setRecordingMode(mode);
+      setIsListening(true);
+
+      const speechWindow = window as typeof window & { webkitSpeechRecognition?: new () => {
+        lang: string; interimResults: boolean; continuous: boolean;
+        onresult: (event: { results: ArrayLike<{ 0: { transcript: string } }> }) => void;
+        onend: () => void; start: () => void; stop: () => void;
+      } };
+      const Recognition = speechWindow.webkitSpeechRecognition;
+      if (Recognition) {
+        const recognition = new Recognition();
+        recognition.lang = "zh-CN";
+        recognition.interimResults = true;
+        recognition.continuous = true;
+        recognition.onresult = (event) => {
+          const transcript = Array.from(event.results).map((result) => result[0].transcript).join("");
+          recordingTranscriptRef.current = transcript;
+          const value = [recordingBaseTextRef.current.trim(), transcript.trim()].filter(Boolean).join("\n");
+          if (mode === "startup") setStartupNote(value);
+          else setDiaryDraft(value);
+        };
+        recognition.onend = () => { speechRecognitionRef.current = null; };
+        speechRecognitionRef.current = recognition;
+        recognition.start();
+      }
+    } catch {
+      showToast("没有取得麦克风权限，录音未开始");
+      setRecordingMode(null);
+      setIsListening(false);
+    }
   }
 
   function speak(text: string) {
@@ -459,6 +610,31 @@ export function MindflowApp() {
     }
   }
 
+  async function saveScheduleBlock(event: FormEvent) {
+    event.preventDefault();
+    if (!editingBlock) return;
+    try {
+      const result = await requestJson<{ block: ScheduleBlock }>(`/api/v1/schedule/blocks/${editingBlock.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          title: editingBlock.title,
+          block_type: editingBlock.block_type,
+          start_time: editingBlock.start_time,
+          end_time: editingBlock.end_time,
+        }),
+      });
+      setData((current) => current ? {
+        ...current,
+        schedule: current.schedule.map((block) => block.id === result.block.id ? result.block : block),
+      } : current);
+      setEditingBlock(null);
+      showToast("时间线已更新，关联事务也同步了");
+      await loadData();
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "时间线没有保存");
+    }
+  }
+
   async function rateRest(score: number) {
     if (!restRatingTask) return;
     try {
@@ -494,8 +670,8 @@ export function MindflowApp() {
             <textarea value={startupNote} onChange={(event) => setStartupNote(event.target.value)} rows={3} />
           </label>
           <div className="startup-actions">
-            <button className="primary-button start-button" type="button" onClick={startDay}>开启今天 <span>↗</span></button>
-            <button className={`voice-disc ${isListening ? "is-listening" : ""}`} type="button" onClick={startVoiceInput} aria-label="用语音描述今天"><span>●</span> 语音</button>
+            <button className="primary-button start-button" type="button" onClick={() => void startDay()}>开启今天 <span>↗</span></button>
+            <button className={`voice-disc ${recordingMode === "startup" ? "is-listening" : ""}`} type="button" onClick={() => void toggleRecording("startup")} aria-label="录音描述今天"><span>●</span> {recordingMode === "startup" ? "停止并保存" : "语音"}</button>
           </div>
         </section>
         <p className="startup-footnote">你的原话会保留在个人档案里 · 只服务于你</p>
@@ -516,13 +692,16 @@ export function MindflowApp() {
   }
 
   return (
-    <main className={`mindflow-shell ${eyeCare ? "eye-care" : ""}`}>
+    <main className={`mindflow-shell ${eyeCare ? "eye-care" : ""} ${data?.settings.theme_mode === "night" ? "theme-night" : "theme-light"}`}>
       <header className="app-header">
         <div className="brand-lockup light"><span className="brand-mark">M</span><span>MINDFLOW / OS</span></div>
         <div className="header-center">
           <span className="live-dot" />
           <span>今天不追赶过去</span>
         </div>
+        <button className="theme-toggle" type="button" onClick={() => void updateSetting("theme_mode", data?.settings.theme_mode === "night" ? "light" : "night")}>
+          {data?.settings.theme_mode === "night" ? "☀ 日间" : "☾ 夜间"}
+        </button>
         <div className="header-clock">
           <strong>{clock.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}</strong>
           <span>{clock.toLocaleDateString("zh-CN", { month: "short", day: "numeric", weekday: "short" })}</span>
@@ -561,15 +740,17 @@ export function MindflowApp() {
                     <DotScale compact value={task.importance_dots} onChange={(dots) => void updateImportance(task, dots)} label={`${task.title}的重要度`} />
                   </div>
                   <div className="task-actions">
-                    <button type="button" className="round-action" onClick={() => launchTask(task)} aria-label={`打开 ${task.title}`}>↗</button>
+                    <span className="link-launcher" data-tooltip={linkLabel(task.app_link)}>
+                      <button type="button" className="round-action" onClick={() => launchTask(task)} aria-label={linkLabel(task.app_link)}>↗</button>
+                    </span>
                     <button type="button" className="text-action" onClick={() => void completeTask(task)}>完成</button>
                   </div>
                 </article>
               ))}
             </div>
-            {(data?.tasks.filter((task) => ["work", "rest", "sleep"].includes(task.category)).length || 0) > 4 && (
+            {upcomingTasks.length > 4 && (
               <button className="expand-button" type="button" onClick={() => setExpandedTasks((value) => !value)}>
-                {expandedTasks ? "收起安排" : `展开其余 ${(data?.tasks.length || 0) - 4} 项`} <span>{expandedTasks ? "↑" : "↓"}</span>
+                {expandedTasks ? "收起安排" : `展开其余 ${upcomingTasks.length - 4} 项`} <span>{expandedTasks ? "↑" : "↓"}</span>
               </button>
             )}
           </section>
@@ -592,7 +773,7 @@ export function MindflowApp() {
                   </div>
                   <button className={`status-button is-${task.status}`} type="button" onClick={() => task.status === "hold" ? showToast(task.gpt_feedback || "已经挂起") : void holdTask(task)}>{statusCopy[task.status]}</button>
                   <button className="score-button" type="button" onClick={() => { setImportanceTask(task); setBenchmarkId(reminderTasks.find((item) => item.id !== task.id)?.id || ""); }}>
-                    <strong>{task.importance_score.toFixed(1)}</strong><span>/ 8.9</span>
+                    <strong>{formatScore(task.importance_score)}</strong><span>/ 8.9</span>
                   </button>
                 </div>
               ))}
@@ -624,7 +805,7 @@ export function MindflowApp() {
                   </div>
                   <div className="leisure-bottom">
                     <span>{task.scheduled_start_time || "随时"} · {task.estimated_minutes} min</span>
-                    <button type="button" onClick={() => launchTask(task)}>开始 ↗</button>
+                  <span className="link-launcher" data-tooltip={linkLabel(task.app_link)}><button type="button" onClick={() => launchTask(task)}>开始 ↗</button></span>
                   </div>
                 </article>
               ))}
@@ -642,7 +823,8 @@ export function MindflowApp() {
                 <div className="diary-label"><span>你的原话</span><small>{diaryDraft.length} 字</small></div>
                 <textarea value={diaryDraft} onChange={(event) => setDiaryDraft(event.target.value)} placeholder="写下现在真实的感受，不需要整理成道理。" />
                 <div className="diary-actions">
-                  <label className="upload-button">＋ 原音<input type="file" accept="audio/*" onChange={(event) => void uploadAudio(event)} /></label>
+                  <button className={`upload-button ${recordingMode === "diary" ? "is-recording" : ""}`} disabled={recordingBusy} type="button" onClick={() => void toggleRecording("diary")}>{recordingMode === "diary" ? "■ 停止并保存" : "● 录音叙述"}</button>
+                  <button className="upload-button" type="button" onClick={() => setRecordingsOpen(true)}>♫ 原音 {data?.recordings.length || 0}</button>
                   <button type="button" onClick={() => void saveDiary()}>保存此刻</button>
                 </div>
               </div>
@@ -650,8 +832,8 @@ export function MindflowApp() {
                 <div className="archive-top"><span>AI · 今日档案</span><small>{data?.diary?.cognitive_level || "等待记录"}</small></div>
                 <blockquote>“{data?.diary?.gpt_summary || "写下一点今天的感受，我会替你整理成可以回看的线索。"}”</blockquote>
                 <div className="archive-footer">
-                  <span>{data?.diary?.raw_audio_name ? `原音 · ${data.diary.raw_audio_name}` : "原音尚未添加"}</span>
-                  <button type="button" onClick={() => showToast(data?.diary?.raw_audio_name ? "原音已安全归档" : "今天还没有原音")}>查看档案 ↗</button>
+                  <span>{data?.recordings.length ? `${data.recordings.length} 条原音已归档` : "原音尚未添加"}</span>
+                  <Link href="/archive">查看全部档案 ↗</Link>
                 </div>
               </article>
             </div>
@@ -692,11 +874,22 @@ export function MindflowApp() {
                 <div className="drawer-section-title"><span>01</span><div><h3>今日时间线</h3><p>所有安排都会向后推算，不制造逾期。</p></div></div>
                 <div className="drawer-schedule">
                   {data?.schedule.map((block) => (
-                    <div key={block.id} className={`drawer-block is-${block.block_type}`}>
-                      <span>{block.start_time}</span><i /><strong>{block.title}</strong><small>{block.end_time}</small>
-                    </div>
+                    editingBlock?.id === block.id ? (
+                      <form className="drawer-block-edit" key={block.id} onSubmit={(event) => void saveScheduleBlock(event)}>
+                        <input type="time" aria-label="开始时间" value={editingBlock.start_time} onChange={(event) => setEditingBlock({ ...editingBlock, start_time: event.target.value })} />
+                        <input aria-label="安排名称" value={editingBlock.title} onChange={(event) => setEditingBlock({ ...editingBlock, title: event.target.value })} />
+                        <select aria-label="安排类型" value={editingBlock.block_type} onChange={(event) => setEditingBlock({ ...editingBlock, block_type: event.target.value as TaskCategory })}><option value="work">办公</option><option value="entertainment">娱乐</option><option value="rest">休息</option><option value="sleep">睡眠</option></select>
+                        <input type="time" aria-label="结束时间" value={editingBlock.end_time} onChange={(event) => setEditingBlock({ ...editingBlock, end_time: event.target.value })} />
+                        <button type="submit">保存</button><button type="button" onClick={() => setEditingBlock(null)}>取消</button>
+                      </form>
+                    ) : (
+                      <button type="button" title="双击修改" onDoubleClick={() => setEditingBlock({ ...block })} key={block.id} className={`drawer-block is-${block.block_type}`}>
+                        <span>{block.start_time}</span><i /><strong>{block.title}</strong><small>{block.end_time}</small>
+                      </button>
+                    )
                   ))}
                 </div>
+                <p className="edit-hint">双击任意时间块，可直接修改名称、类型和起止时间。</p>
               </section>
               <section className="drawer-section">
                 <div className="drawer-section-title"><span>02</span><div><h3>添加工作 / 娱乐</h3><p>只添加确定要占用时间的事情。</p></div></div>
@@ -705,6 +898,7 @@ export function MindflowApp() {
                   <label><span>类型</span><select value={newTask.category} onChange={(event) => setNewTask((value) => ({ ...value, category: event.target.value as TaskCategory }))}><option value="work">办公</option><option value="entertainment">娱乐</option><option value="rest">休息</option><option value="sleep">睡眠</option></select></label>
                   <label><span>开始</span><input type="time" value={newTask.time} onChange={(event) => setNewTask((value) => ({ ...value, time: event.target.value }))} /></label>
                   <label><span>分钟</span><input type="number" min="5" max="480" value={newTask.minutes} onChange={(event) => setNewTask((value) => ({ ...value, minutes: Number(event.target.value) }))} /></label>
+                  <label className="wide-field app-picker"><span>网页 / 软件链接</span><input list="mindflow-apps" value={newTask.appLink} onChange={(event) => setNewTask((value) => ({ ...value, appLink: event.target.value }))} placeholder="搜索常用软件，或粘贴 https:// / 应用协议" /><datalist id="mindflow-apps">{appCatalog.map((app) => <option value={app.value} key={app.label}>{app.label}</option>)}</datalist><small>支持网页与常见应用协议；首次打开软件时浏览器可能会询问。</small></label>
                   <button className="add-task-button" type="submit">加入今天 ↗</button>
                 </form>
               </section>
@@ -755,11 +949,16 @@ export function MindflowApp() {
               <h3>{importanceTask.title}</h3>
               <p>直接点击八个点中的任意一个，或者用下面的相对比较让系统判断。</p>
               <DotScale value={importanceTask.importance_dots} onChange={(dots) => void updateImportance(importanceTask, dots)} />
-              <div className="importance-score"><strong>{importanceTask.importance_score.toFixed(1)}</strong><span>精细排序分 / 8.9</span></div>
+              <div className="importance-score" title="双击数字可输入整数">
+                {scoreEditing ? (
+                  <input aria-label="输入整数重要度" type="number" min="1" max="8" step="1" defaultValue={Math.round(importanceTask.importance_score)} onBlur={(event) => { const value = Math.max(1, Math.min(8, Math.round(Number(event.target.value) || 1))); setScoreEditing(false); void updateImportance(importanceTask, value); }} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} />
+                ) : <strong onDoubleClick={() => setScoreEditing(true)}>{formatScore(importanceTask.importance_score)}</strong>}
+                <span>{Number.isInteger(importanceTask.importance_score) ? "整数重要度 / 8" : "重复比较排序分 / 8.9"}</span>
+              </div>
             </div>
             <form className="compare-form" onSubmit={(event) => void compareImportance(event)}>
               <div className="compare-intro"><span>AI 相对比较</span><p>先选最接近平均重要度的一件事做基准，再补一句上下文。</p></div>
-              <label><span>和这件事比较</span><select value={benchmarkId} onChange={(event) => setBenchmarkId(event.target.value)}><option value="">选择基准事务</option>{data?.tasks.filter((task) => task.id !== importanceTask.id).map((task) => <option value={task.id} key={task.id}>{task.title} · {task.importance_score.toFixed(1)}</option>)}</select></label>
+              <label><span>和这件事比较</span><select value={benchmarkId} onChange={(event) => setBenchmarkId(event.target.value)}><option value="">选择基准事务</option>{data?.tasks.filter((task) => task.id !== importanceTask.id).map((task) => <option value={task.id} key={task.id}>{task.title} · {formatScore(task.importance_score)}</option>)}</select></label>
               <label><span>为什么更重要 / 没那么急</span><textarea rows={3} value={compareContext} onChange={(event) => setCompareContext(event.target.value)} placeholder={`例如：“${importanceTask.title}”更紧急，因为明天要交。`} /></label>
               <button className="primary-button" disabled={!benchmarkId || !compareContext.trim()} type="submit">重新判断并排序 ↗</button>
             </form>
@@ -778,6 +977,25 @@ export function MindflowApp() {
               {[1, 2, 3, 4, 5].map((score) => <button type="button" key={score} onClick={() => void rateRest(score)}><i /><span>{score}</span></button>)}
             </div>
             <small>1 = 几乎没有 · 5 = 很想继续做事</small>
+          </section>
+        </div>
+      )}
+
+      {recordingsOpen && (
+        <div className="modal-layer" role="dialog" aria-modal="true" aria-label="今天的原音">
+          <button className="modal-scrim" type="button" aria-label="关闭" onClick={() => setRecordingsOpen(false)} />
+          <section className="recordings-modal">
+            <div className="modal-header"><div><span className="eyebrow">RAW VOICE / TODAY</span><h2>今天的原音</h2></div><button type="button" onClick={() => setRecordingsOpen(false)}>×</button></div>
+            <p>这里展示在 MindFlow 内直接录下的声音。点击播放，不再跳到文件选择器。</p>
+            <div className="recording-list">
+              {data?.recordings.length ? data.recordings.map((recording) => (
+                <article key={recording.id} className="recording-item">
+                  <div><span>{recording.kind === "startup" ? "晨间状态" : recording.kind === "diary" ? "日记叙述" : "语音对话"}</span><time>{new Date(recording.created_at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })} · {recording.duration_seconds}s</time></div>
+                  {recording.transcript && <p>{recording.transcript}</p>}
+                  <audio controls preload="none" src={`/api/v1/recordings/${recording.id}/audio`}><track kind="captions" srcLang="zh" label="语音转写" src="data:text/vtt,WEBVTT" />当前浏览器不支持音频播放。</audio>
+                </article>
+              )) : <EmptyState>今天还没有录音。点击“录音叙述”开始第一条。</EmptyState>}
+            </div>
           </section>
         </div>
       )}

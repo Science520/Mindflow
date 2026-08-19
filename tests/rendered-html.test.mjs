@@ -2,8 +2,6 @@ import assert from "node:assert/strict";
 import { access, readFile } from "node:fs/promises";
 import test from "node:test";
 
-const root = new URL("../", import.meta.url);
-
 async function render(path = "/") {
   const workerUrl = new URL("../dist/server/index.js", import.meta.url);
   workerUrl.searchParams.set("test", `${process.pid}-${Date.now()}`);
@@ -26,6 +24,14 @@ test("renders the MindFlow startup experience", async () => {
   assert.doesNotMatch(html, /codex-preview|Your site is taking shape|react-loading-skeleton/i);
 });
 
+test("renders the all-days memory archive", async () => {
+  const response = await render("/archive");
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  assert.match(html, /你的全部档案/);
+  assert.match(html, /返回今天/);
+});
+
 test("ships persistent data contracts and no starter preview", async () => {
   const [schema, hosting, bootstrapRoute] = await Promise.all([
     readFile(new URL("../db/schema.ts", import.meta.url), "utf8"),
@@ -39,6 +45,8 @@ test("ships persistent data contracts and no starter preview", async () => {
     "device_activity_logs",
     "user_diaries",
     "user_profile_memory",
+    "recordings",
+    "diary_entries",
   ]) {
     assert.match(schema, new RegExp(table));
   }

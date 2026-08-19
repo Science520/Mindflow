@@ -20,12 +20,19 @@ export async function POST(request: Request) {
   if (!target || !benchmark) return json({ error: "比较的任务不存在" }, { status: 404 });
 
   const context = payload.user_context_input?.trim() ?? "";
-  const benchmarkScore = Number(benchmark.importance_score ?? 5);
+  const benchmarkDots = Number(benchmark.importance_dots ?? 5);
   const lowerSignal = /(不急|没那么重要|可以晚点|低于|次要)/.test(context);
   const highSignal = /(明天|今天|截止|客户|导师|交付|更紧急|更重要|必须)/.test(context);
-  const delta = lowerSignal ? -1.6 : highSignal ? 1.8 : 0.8;
-  const score = Number(clamp(benchmarkScore + delta, 1, 8.9).toFixed(1));
-  const dots = clamp(Math.round(score), 1, 8);
+  const delta = lowerSignal ? -1 : highSignal ? 1 : 1;
+  const dots = clamp(benchmarkDots + delta, 1, 8);
+  const sameBand = await database
+    .prepare(`SELECT COUNT(*) AS count FROM tasks
+      WHERE id != ? AND status != 'completed' AND importance_score >= ? AND importance_score < ?`)
+    .bind(payload.target_task_id, dots, dots + 1)
+    .first<{ count: number }>();
+  const score = (sameBand?.count ?? 0) > 0
+    ? Number(clamp(dots + Math.min(0.1 * Number(sameBand?.count ?? 1), 0.9), 1, 8.9).toFixed(1))
+    : dots;
   const summary = lowerSignal
     ? `根据你的上下文，“${String(target.title)}”暂时低于“${String(benchmark.title)}”。`
     : `根据你的上下文，“${String(target.title)}”对近期结果影响更直接。`;

@@ -1,10 +1,11 @@
 import { ensureDatabase, json } from "@/lib/db";
+import { localDateKey } from "@/lib/time";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
   const database = await ensureDatabase();
-  const [tasks, preferences, schedule, diary, settings, messages] = await Promise.all([
+  const [tasks, preferences, schedule, diary, settings, messages, recordings] = await Promise.all([
     database
       .prepare(`SELECT * FROM tasks
         WHERE status != 'completed'
@@ -23,6 +24,10 @@ export async function GET() {
     database
       .prepare("SELECT * FROM chat_messages ORDER BY created_at DESC LIMIT 8")
       .all(),
+    database
+      .prepare("SELECT * FROM recordings WHERE date = ? ORDER BY created_at DESC LIMIT 20")
+      .bind(localDateKey())
+      .all(),
   ]);
 
   return json({
@@ -32,6 +37,7 @@ export async function GET() {
     diary,
     settings: Object.fromEntries((settings.results ?? []).map((entry: { key: string; value: string }) => [entry.key, entry.value])),
     messages: [...(messages.results ?? [])].reverse(),
+    recordings: recordings.results,
     today_theme: "轻装上阵，留出呼吸",
   });
 }

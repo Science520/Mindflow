@@ -14,7 +14,7 @@ export async function generateMetadata(): Promise<Metadata> {
       ? "http"
       : "https";
   const origin = new URL(`${protocol}://${safeHost}`);
-  const imageUrl = new URL("/og.png", origin).toString();
+  const imageUrl = new URL("/og-v2.png", origin).toString();
 
   return {
     metadataBase: origin,
@@ -27,7 +27,7 @@ export async function generateMetadata(): Promise<Metadata> {
       siteName: "MindFlow AI",
       locale: "zh_CN",
       type: "website",
-      images: [{ url: imageUrl, width: 1734, height: 907, alt: "MindFlow AI 个人精力与工作流主控台" }],
+      images: [{ url: imageUrl, width: 1536, height: 1024, alt: "MindFlow AI 蓝白护眼工作流与记忆主控台" }],
     },
     twitter: {
       card: "summary_large_image",

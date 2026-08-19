@@ -23,7 +23,7 @@ export async function PATCH(
 
   const dots = payload.importance_dots === undefined
     ? Number(current.importance_dots)
-    : clamp(Number(payload.importance_dots), 1, 8);
+    : clamp(Math.round(Number(payload.importance_dots)), 1, 8);
   const status = payload.status ?? String(current.status);
   const now = new Date().toISOString();
 
@@ -38,7 +38,7 @@ export async function PATCH(
       payload.category ?? current.category,
       status,
       dots,
-      dots + 0.15,
+      dots,
       payload.estimated_minutes === undefined
         ? current.estimated_minutes
         : clamp(Number(payload.estimated_minutes), 5, 480),

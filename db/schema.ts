@@ -99,6 +99,51 @@ export const userDiaries = sqliteTable("user_diaries", {
   updatedAt: text("updated_at").notNull(),
 });
 
+export const recordings = sqliteTable(
+  "recordings",
+  {
+    id: text("id").primaryKey(),
+    diaryId: text("diary_id")
+      .notNull()
+      .references(() => userDiaries.id, { onDelete: "cascade" }),
+    date: text("date").notNull(),
+    kind: text("kind", { enum: ["startup", "diary", "chat"] }).notNull(),
+    transcript: text("transcript"),
+    storagePath: text("storage_path").notNull(),
+    fileName: text("file_name").notNull(),
+    mimeType: text("mime_type").notNull(),
+    durationSeconds: integer("duration_seconds").notNull().default(0),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [
+    index("idx_recordings_date_created").on(table.date, table.createdAt),
+    index("idx_recordings_diary").on(table.diaryId),
+  ],
+);
+
+export const diaryEntries = sqliteTable(
+  "diary_entries",
+  {
+    id: text("id").primaryKey(),
+    diaryId: text("diary_id")
+      .notNull()
+      .references(() => userDiaries.id, { onDelete: "cascade" }),
+    date: text("date").notNull(),
+    entryType: text("entry_type", {
+      enum: ["user_input", "ai_summary", "final_archive"],
+    }).notNull(),
+    content: text("content").notNull(),
+    source: text("source").notNull(),
+    editable: integer("editable", { mode: "boolean" }).notNull().default(false),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("idx_diary_entries_date_created").on(table.date, table.createdAt),
+    index("idx_diary_entries_diary").on(table.diaryId),
+  ],
+);
+
 export const userProfileMemory = sqliteTable("user_profile_memory", {
   id: text("id").primaryKey(),
   key: text("key").notNull().unique(),

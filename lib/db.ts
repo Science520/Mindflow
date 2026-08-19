@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import { localDateKey } from "@/lib/time";
 
 type MindflowEnv = {
   DB: D1Database;
@@ -73,6 +74,31 @@ const schemaStatements = [
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS recordings (
+    id TEXT PRIMARY KEY,
+    diary_id TEXT NOT NULL,
+    date TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('startup', 'diary', 'chat')),
+    transcript TEXT,
+    storage_path TEXT NOT NULL,
+    file_name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    duration_seconds INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(diary_id) REFERENCES user_diaries(id) ON DELETE CASCADE
+  )`,
+  `CREATE TABLE IF NOT EXISTS diary_entries (
+    id TEXT PRIMARY KEY,
+    diary_id TEXT NOT NULL,
+    date TEXT NOT NULL,
+    entry_type TEXT NOT NULL CHECK(entry_type IN ('user_input', 'ai_summary', 'final_archive')),
+    content TEXT NOT NULL,
+    source TEXT NOT NULL,
+    editable INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(diary_id) REFERENCES user_diaries(id) ON DELETE CASCADE
+  )`,
   `CREATE TABLE IF NOT EXISTS user_profile_memory (
     id TEXT PRIMARY KEY,
     key TEXT NOT NULL UNIQUE,
@@ -95,16 +121,20 @@ const schemaStatements = [
   "CREATE INDEX IF NOT EXISTS idx_schedule_blocks_start ON schedule_blocks(start_time)",
   "CREATE INDEX IF NOT EXISTS idx_device_activity_timestamp ON device_activity_logs(timestamp DESC)",
   "CREATE INDEX IF NOT EXISTS idx_chat_messages_created ON chat_messages(created_at DESC)",
+  "CREATE INDEX IF NOT EXISTS idx_recordings_date_created ON recordings(date, created_at DESC)",
+  "CREATE INDEX IF NOT EXISTS idx_recordings_diary ON recordings(diary_id)",
+  "CREATE INDEX IF NOT EXISTS idx_diary_entries_date_created ON diary_entries(date, created_at DESC)",
+  "CREATE INDEX IF NOT EXISTS idx_diary_entries_diary ON diary_entries(diary_id)",
 ];
 
 const initialTasks = [
-  ["task-plan", "整理 MindFlow 交付方案", "work", "in_progress", null, "先完成数据流，再做视觉收尾。", "https://www.notion.so", 7, 8.2, 90, "08:40", "10:10"],
-  ["task-mail", "回复导师关于数据图的邮件", "work", "hold", "等待最终统计图", "我已经把这件事挂起；图表到位后会重新排入最前。", "mailto:", 8, 8.7, 20, "10:20", "10:40"],
-  ["task-review", "复盘下午的认知实验", "work", "pending", null, "材料齐全，适合在午休后安排一个完整专注块。", null, 6, 7.4, 50, "14:00", "14:50"],
-  ["task-podcast", "闭眼听 12 分钟英文播客", "rest", "pending", null, "减少视觉输入，让注意力慢慢回到身体。", "https://www.npr.org/podcasts", 4, 4.6, 12, "10:45", "10:57"],
-  ["task-walk", "午后散步，不带手机", "rest", "pending", null, "最近散步后的工作衔接成功率最高。", null, 5, 5.4, 18, "13:35", "13:53"],
-  ["task-game", "玩一局 Stardew Valley", "entertainment", "pending", null, "把它留到今天最后一个工作块之后。", "https://store.steampowered.com", 3, 3.2, 35, "19:20", "19:55"],
-  ["task-sleep", "睡前收束：写下明天的第一步", "sleep", "pending", null, "只写一步，不提前进入明天。", null, 4, 4.1, 10, "23:10", "23:20"],
+  ["task-plan", "整理 MindFlow 交付方案", "work", "in_progress", null, "先完成数据流，再做视觉收尾。", "https://www.notion.so", 7, 7, 90, "08:40", "10:10"],
+  ["task-mail", "回复导师关于数据图的邮件", "work", "hold", "等待最终统计图", "我已经把这件事挂起；图表到位后会重新排入最前。", "mailto:", 8, 8, 20, "10:20", "10:40"],
+  ["task-review", "复盘下午的认知实验", "work", "pending", null, "材料齐全，适合在午休后安排一个完整专注块。", null, 6, 6, 50, "14:00", "14:50"],
+  ["task-podcast", "闭眼听 12 分钟英文播客", "rest", "pending", null, "减少视觉输入，让注意力慢慢回到身体。", "https://www.npr.org/podcasts", 4, 4, 12, "10:45", "10:57"],
+  ["task-walk", "午后散步，不带手机", "rest", "pending", null, "最近散步后的工作衔接成功率最高。", null, 5, 5, 18, "13:35", "13:53"],
+  ["task-game", "玩一局 Stardew Valley", "entertainment", "pending", null, "把它留到今天最后一个工作块之后。", "https://store.steampowered.com", 3, 3, 35, "19:20", "19:55"],
+  ["task-sleep", "睡前收束：写下明天的第一步", "sleep", "pending", null, "只写一步，不提前进入明天。", null, 4, 4, 10, "23:10", "23:20"],
 ] as const;
 
 const initialRestPreferences = [
@@ -140,11 +170,24 @@ export async function ensureDatabase() {
   const database = getDatabase();
   await database.batch(schemaStatements.map((statement) => database.prepare(statement)));
 
+  const importanceMigration = await database
+    .prepare("SELECT value FROM user_settings WHERE key = 'importance_integer_v2'")
+    .first<{ value: string }>();
+  if (!importanceMigration) {
+    const migratedAt = new Date().toISOString();
+    await database.batch([
+      database.prepare("UPDATE tasks SET importance_score = importance_dots, updated_at = ?").bind(migratedAt),
+      database
+        .prepare("INSERT INTO user_settings (key, value, updated_at) VALUES ('importance_integer_v2', 'done', ?)")
+        .bind(migratedAt),
+    ]);
+  }
+
   const row = await database.prepare("SELECT COUNT(*) AS count FROM tasks").first<{ count: number }>();
   if ((row?.count ?? 0) > 0) return database;
 
   const now = new Date().toISOString();
-  const today = now.slice(0, 10);
+  const today = localDateKey();
   const statements: D1PreparedStatement[] = [];
 
   for (const task of initialTasks) {
@@ -195,10 +238,23 @@ export async function ensureDatabase() {
       ),
     database.prepare("INSERT INTO user_settings (key, value, updated_at) VALUES ('feedback_mode', 'static', ?)").bind(now),
     database.prepare("INSERT INTO user_settings (key, value, updated_at) VALUES ('break_bias', 'balanced', ?)").bind(now),
+    database.prepare("INSERT INTO user_settings (key, value, updated_at) VALUES ('theme_mode', 'light', ?)").bind(now),
     database.prepare("INSERT INTO user_settings (key, value, updated_at) VALUES ('content_filter', ?, ?)").bind(
       JSON.stringify(["过滤营销号", "减少标题党", "优先硬核技术与绘画教程"]),
       now,
     ),
+    database
+      .prepare(`INSERT INTO diary_entries (
+        id, diary_id, date, entry_type, content, source, editable, created_at, updated_at
+      ) VALUES (?, ?, ?, 'user_input', ?, 'seed', 0, ?, ?)`)
+      .bind(
+        createId("entry"),
+        `diary-${today}`,
+        today,
+        "上午把需求重新梳理成了更小的步骤。没有追赶昨天，只处理今天真正能推进的部分。",
+        now,
+        now,
+      ),
   );
 
   await database.batch(statements);
