@@ -1,0 +1,49 @@
+import assert from "node:assert/strict";
+import { access, readFile } from "node:fs/promises";
+import test from "node:test";
+
+const root = new URL("../", import.meta.url);
+
+async function render(path = "/") {
+  const workerUrl = new URL("../dist/server/index.js", import.meta.url);
+  workerUrl.searchParams.set("test", `${process.pid}-${Date.now()}`);
+  const { default: worker } = await import(workerUrl.href);
+  return worker.fetch(
+    new Request(`http://localhost${path}`, { headers: { accept: "text/html" } }),
+    { ASSETS: { fetch: async () => new Response("Not found", { status: 404 }) } },
+    { waitUntil() {}, passThroughOnException() {} },
+  );
+}
+
+test("renders the MindFlow startup experience", async () => {
+  const response = await render();
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
+  const html = await response.text();
+  assert.match(html, /<title>MindFlow AI · 个人精力与工作流主控台<\/title>/i);
+  assert.match(html, /先说说现在/);
+  assert.match(html, /开启今天/);
+  assert.doesNotMatch(html, /codex-preview|Your site is taking shape|react-loading-skeleton/i);
+});
+
+test("ships persistent data contracts and no starter preview", async () => {
+  const [schema, hosting, bootstrapRoute] = await Promise.all([
+    readFile(new URL("../db/schema.ts", import.meta.url), "utf8"),
+    readFile(new URL("../.openai/hosting.json", import.meta.url), "utf8"),
+    readFile(new URL("../app/api/v1/bootstrap/route.ts", import.meta.url), "utf8"),
+  ]);
+  for (const table of [
+    "tasks",
+    "rest_preferences",
+    "schedule_blocks",
+    "device_activity_logs",
+    "user_diaries",
+    "user_profile_memory",
+  ]) {
+    assert.match(schema, new RegExp(table));
+  }
+  assert.match(hosting, /"d1": "DB"/);
+  assert.match(hosting, /"r2": "AUDIO"/);
+  assert.match(bootstrapRoute, /ensureDatabase/);
+  await assert.rejects(access(new URL("../app/_sites-preview/SkeletonPreview.tsx", import.meta.url)));
+});
