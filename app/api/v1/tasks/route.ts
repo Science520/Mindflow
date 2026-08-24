@@ -51,9 +51,9 @@ export async function POST(request: Request) {
   if (payload.scheduled_start_time && payload.scheduled_end_time) {
     statements.push(
       database.prepare(`INSERT INTO schedule_blocks (
-        id, task_id, title, block_type, start_time, end_time, status, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 'upcoming', ?)`)
-        .bind(createId("block"), id, title, category, payload.scheduled_start_time, payload.scheduled_end_time, now),
+        id, task_id, title, block_type, start_time, end_time, status, created_at, app_link
+      ) VALUES (?, ?, ?, ?, ?, ?, 'upcoming', ?, ?)`)
+        .bind(createId("block"), id, title, category, payload.scheduled_start_time, payload.scheduled_end_time, now, payload.app_link ?? null),
     );
   }
   await database.batch(statements);

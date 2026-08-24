@@ -1,5 +1,6 @@
 import { ensureDatabase, json } from "@/lib/db";
 import { localDateKey } from "@/lib/time";
+import { taskHarnessModel } from "@/lib/task-harness";
 
 export const dynamic = "force-dynamic";
 
@@ -15,7 +16,9 @@ export async function GET() {
       .prepare("SELECT * FROM rest_preferences ORDER BY effectiveness_score DESC, action_name")
       .all(),
     database
-      .prepare("SELECT * FROM schedule_blocks ORDER BY start_time")
+      .prepare(`SELECT schedule_blocks.*, COALESCE(schedule_blocks.app_link, tasks.app_link) AS app_link
+        FROM schedule_blocks LEFT JOIN tasks ON tasks.id = schedule_blocks.task_id
+        ORDER BY schedule_blocks.start_time`)
       .all(),
     database
       .prepare("SELECT * FROM user_diaries ORDER BY date DESC LIMIT 1")
@@ -39,5 +42,6 @@ export async function GET() {
     messages: [...(messages.results ?? [])].reverse(),
     recordings: recordings.results,
     today_theme: "轻装上阵，留出呼吸",
+    task_harness: taskHarnessModel(),
   });
 }

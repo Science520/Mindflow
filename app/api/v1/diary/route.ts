@@ -1,5 +1,6 @@
 import { createId, ensureDatabase, json, readJson } from "@/lib/db";
 import { localDateKey } from "@/lib/time";
+import { persistDetectedTasks } from "@/lib/task-harness";
 
 export async function PATCH(request: Request) {
   const payload = await readJson<{ user_written_content?: string; source?: string }>(request);
@@ -29,6 +30,9 @@ export async function PATCH(request: Request) {
     ) VALUES (?, ?, ?, 'ai_summary', ?, 'system', 0, ?, ?)`)
       .bind(createId("entry"), diaryId, today, summary, now, now),
   ]);
+  const detection = content.trim()
+    ? await persistDetectedTasks(database, content, "文字日记")
+    : { createdTasks: [], engine: "none" };
   const diary = await database.prepare("SELECT * FROM user_diaries WHERE date = ?").bind(today).first();
-  return json({ diary });
+  return json({ diary, created_tasks: detection.createdTasks, task_engine: detection.engine });
 }

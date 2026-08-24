@@ -1,4 +1,5 @@
 import { createId, ensureDatabase, json, readJson } from "@/lib/db";
+import { persistDetectedTasks } from "@/lib/task-harness";
 
 export async function POST(request: Request) {
   const payload = await readJson<{ message?: string; active_task_id?: string | null }>(request);
@@ -11,6 +12,7 @@ export async function POST(request: Request) {
   const wantsMinimum = /(最小|一步|收窄|简单)/.test(message);
   let response = "我听到了。先不追赶完整计划，我们只看接下来最能减少阻力的一步。";
   let action = "REFRESH";
+  const assistantMessageId = createId("message");
 
   const statements: D1PreparedStatement[] = [
     database
@@ -42,8 +44,15 @@ export async function POST(request: Request) {
   statements.push(
     database
       .prepare("INSERT INTO chat_messages (id, role, content, created_at) VALUES (?, 'assistant', ?, ?)")
-      .bind(createId("message"), response, new Date(Date.now() + 1).toISOString()),
+      .bind(assistantMessageId, response, new Date(Date.now() + 1).toISOString()),
   );
   await database.batch(statements);
-  return json({ response, action });
+  const detection = await persistDetectedTasks(database, message, "文字对话");
+  if (detection.createdTasks.length) {
+    response = `${response} 另外识别到 ${detection.createdTasks.length} 个新任务，已经按当前时间放进今天的空档。`;
+    await database.prepare("UPDATE chat_messages SET content = ? WHERE id = ?")
+      .bind(response, assistantMessageId)
+      .run();
+  }
+  return json({ response, action, created_tasks: detection.createdTasks, task_engine: detection.engine });
 }

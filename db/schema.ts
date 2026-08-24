@@ -64,6 +64,7 @@ export const scheduleBlocks = sqliteTable(
     }).notNull(),
     startTime: text("start_time").notNull(),
     endTime: text("end_time").notNull(),
+    appLink: text("app_link"),
     status: text("status").notNull().default("upcoming"),
     createdAt: text("created_at").notNull(),
   },

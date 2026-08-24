@@ -4,6 +4,7 @@ import { localDateKey } from "@/lib/time";
 type MindflowEnv = {
   DB: D1Database;
   AUDIO?: R2Bucket;
+  OPENAI_API_KEY?: string;
 };
 
 const schemaStatements = [
@@ -47,6 +48,7 @@ const schemaStatements = [
     block_type TEXT NOT NULL CHECK(block_type IN ('work', 'entertainment', 'rest', 'sleep')),
     start_time TEXT NOT NULL,
     end_time TEXT NOT NULL,
+    app_link TEXT,
     status TEXT NOT NULL DEFAULT 'upcoming',
     created_at TEXT NOT NULL,
     FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE SET NULL

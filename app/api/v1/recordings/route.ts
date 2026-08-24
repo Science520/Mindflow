@@ -1,5 +1,6 @@
 import { createId, ensureDatabase, getRuntimeEnv, json } from "@/lib/db";
 import { localDateKey } from "@/lib/time";
+import { persistDetectedTasks } from "@/lib/task-harness";
 
 const validKinds = new Set(["startup", "diary", "chat"]);
 
@@ -67,6 +68,9 @@ export async function POST(request: Request) {
     );
   }
   await database.batch(statements);
+  const detection = transcript
+    ? await persistDetectedTasks(database, transcript, kind === "chat" ? "语音对话" : kind === "startup" ? "晨间语音" : "语音日记")
+    : { createdTasks: [], engine: "none", analyzedCount: 0 };
   const recording = await database.prepare("SELECT * FROM recordings WHERE id = ?").bind(recordingId).first();
-  return json({ recording }, { status: 201 });
+  return json({ recording, created_tasks: detection.createdTasks, task_engine: detection.engine }, { status: 201 });
 }

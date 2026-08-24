@@ -1,0 +1,1 @@
+ALTER TABLE `schedule_blocks` ADD `app_link` text;

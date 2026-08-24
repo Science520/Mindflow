@@ -1,5 +1,6 @@
 import { createId, ensureDatabase, json, readJson } from "@/lib/db";
 import { localDateKey } from "@/lib/time";
+import { persistDetectedTasks } from "@/lib/task-harness";
 
 export async function POST(request: Request) {
   const payload = await readJson<{ content?: string; source?: string }>(request);
@@ -20,5 +21,6 @@ export async function POST(request: Request) {
     ) VALUES (?, ?, ?, 'user_input', ?, ?, 0, ?, ?)`)
       .bind(createId("entry"), diaryId, today, content, payload.source || "startup_text", now, now),
   ]);
-  return json({ status: "recorded" }, { status: 201 });
+  const detection = await persistDetectedTasks(database, content, payload.source === "startup_text" ? "晨间文字" : "文字记录");
+  return json({ status: "recorded", created_tasks: detection.createdTasks, task_engine: detection.engine }, { status: 201 });
 }
