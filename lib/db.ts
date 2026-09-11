@@ -22,6 +22,11 @@ const schemaStatements = [
     actual_minutes INTEGER NOT NULL DEFAULT 0,
     scheduled_start_time TEXT,
     scheduled_end_time TEXT,
+    is_trivial INTEGER NOT NULL DEFAULT 0,
+    is_fixed_time INTEGER NOT NULL DEFAULT 0,
+    fixed_date TEXT,
+    fixed_start_time TEXT,
+    batch_group_id TEXT,
     completed_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -49,6 +54,9 @@ const schemaStatements = [
     start_time TEXT NOT NULL,
     end_time TEXT NOT NULL,
     app_link TEXT,
+    event_date TEXT,
+    is_important INTEGER NOT NULL DEFAULT 0,
+    batch_group_id TEXT,
     status TEXT NOT NULL DEFAULT 'upcoming',
     created_at TEXT NOT NULL,
     FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE SET NULL
@@ -168,9 +176,31 @@ export function getDatabase(): D1Database {
   return database;
 }
 
-export async function ensureDatabase() {
+async function ensureColumn(database: D1Database, table: string, column: string, definition: string) {
+  const columns = await database.prepare(`PRAGMA table_info(${table})`).all<{ name: string }>();
+  if (!(columns.results || []).some((entry) => entry.name === column)) {
+    try {
+      await database.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`).run();
+    } catch (error) {
+      if (!String(error).includes("duplicate column name")) throw error;
+    }
+  }
+}
+
+async function initializeDatabase() {
   const database = getDatabase();
   await database.batch(schemaStatements.map((statement) => database.prepare(statement)));
+  await ensureColumn(database, "tasks", "is_trivial", "INTEGER NOT NULL DEFAULT 0");
+  await ensureColumn(database, "tasks", "is_fixed_time", "INTEGER NOT NULL DEFAULT 0");
+  await ensureColumn(database, "tasks", "fixed_date", "TEXT");
+  await ensureColumn(database, "tasks", "fixed_start_time", "TEXT");
+  await ensureColumn(database, "tasks", "batch_group_id", "TEXT");
+  await ensureColumn(database, "schedule_blocks", "app_link", "TEXT");
+  await ensureColumn(database, "schedule_blocks", "event_date", "TEXT");
+  await ensureColumn(database, "schedule_blocks", "is_important", "INTEGER NOT NULL DEFAULT 0");
+  await ensureColumn(database, "schedule_blocks", "batch_group_id", "TEXT");
+  await database.prepare(`CREATE INDEX IF NOT EXISTS idx_schedule_blocks_week_importance
+    ON schedule_blocks(event_date, is_important, start_time)`).run();
 
   const importanceMigration = await database
     .prepare("SELECT value FROM user_settings WHERE key = 'importance_integer_v2'")
@@ -180,8 +210,25 @@ export async function ensureDatabase() {
     await database.batch([
       database.prepare("UPDATE tasks SET importance_score = importance_dots, updated_at = ?").bind(migratedAt),
       database
-        .prepare("INSERT INTO user_settings (key, value, updated_at) VALUES ('importance_integer_v2', 'done', ?)")
+        .prepare("INSERT OR IGNORE INTO user_settings (key, value, updated_at) VALUES ('importance_integer_v2', 'done', ?)")
         .bind(migratedAt),
+    ]);
+  }
+
+  const weeklyMigration = await database
+    .prepare("SELECT value FROM user_settings WHERE key = 'weekly_schedule_v3'")
+    .first<{ value: string }>();
+  if (!weeklyMigration) {
+    const migratedAt = new Date().toISOString();
+    const today = localDateKey();
+    await database.batch([
+      database.prepare(`UPDATE schedule_blocks SET event_date = COALESCE(event_date, ?),
+        is_important = CASE
+          WHEN task_id IN (SELECT id FROM tasks WHERE importance_dots >= 6) THEN 1
+          WHEN title LIKE '%会议%' OR title LIKE '%例会%' OR title LIKE '%课程%' OR title LIKE '%预约%' THEN 1
+          ELSE is_important
+        END`).bind(today),
+      database.prepare("INSERT OR IGNORE INTO user_settings (key, value, updated_at) VALUES ('weekly_schedule_v3', 'done', ?)").bind(migratedAt),
     ]);
   }
 
@@ -218,9 +265,10 @@ export async function ensureDatabase() {
     statements.push(
       database
         .prepare(`INSERT INTO schedule_blocks (
-          id, task_id, title, block_type, start_time, end_time, status, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`) 
-        .bind(...block, now),
+          id, task_id, title, block_type, start_time, end_time, status, created_at,
+          event_date, is_important
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .bind(...block, now, today, block[3] === "work" ? 1 : 0),
     );
   }
 
@@ -261,6 +309,18 @@ export async function ensureDatabase() {
 
   await database.batch(statements);
   return database;
+}
+
+let databaseReady: Promise<D1Database> | null = null;
+
+export function ensureDatabase() {
+  if (!databaseReady) {
+    databaseReady = initializeDatabase().catch((error) => {
+      databaseReady = null;
+      throw error;
+    });
+  }
+  return databaseReady;
 }
 
 export function json(data: unknown, init?: ResponseInit) {

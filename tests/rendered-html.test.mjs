@@ -33,10 +33,12 @@ test("renders the all-days memory archive", async () => {
 });
 
 test("ships persistent data contracts and no starter preview", async () => {
-  const [schema, hosting, bootstrapRoute] = await Promise.all([
+  const [schema, hosting, bootstrapRoute, appSource, weekRoute] = await Promise.all([
     readFile(new URL("../db/schema.ts", import.meta.url), "utf8"),
     readFile(new URL("../.openai/hosting.json", import.meta.url), "utf8"),
     readFile(new URL("../app/api/v1/bootstrap/route.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/MindflowApp.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../app/api/v1/schedule/week/route.ts", import.meta.url), "utf8"),
   ]);
   for (const table of [
     "tasks",
@@ -53,5 +55,10 @@ test("ships persistent data contracts and no starter preview", async () => {
   assert.match(hosting, /"d1": "DB"/);
   assert.match(hosting, /"r2": "AUDIO"/);
   assert.match(bootstrapRoute, /ensureDatabase/);
+  assert.match(schema, /event_date|eventDate/);
+  assert.match(schema, /batch_group_id|batchGroupId/);
+  assert.match(weekRoute, /is_important = 1/);
+  assert.match(appSource, /一周重要时间表/);
+  assert.doesNotMatch(appSource, /任务判断试验台|今日时间线/);
   await assert.rejects(access(new URL("../app/_sites-preview/SkeletonPreview.tsx", import.meta.url)));
 });

@@ -22,6 +22,11 @@ export const tasks = sqliteTable(
     actualMinutes: integer("actual_minutes").notNull().default(0),
     scheduledStartTime: text("scheduled_start_time"),
     scheduledEndTime: text("scheduled_end_time"),
+    isTrivial: integer("is_trivial", { mode: "boolean" }).notNull().default(false),
+    isFixedTime: integer("is_fixed_time", { mode: "boolean" }).notNull().default(false),
+    fixedDate: text("fixed_date"),
+    fixedStartTime: text("fixed_start_time"),
+    batchGroupId: text("batch_group_id"),
     completedAt: text("completed_at"),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
@@ -65,10 +70,16 @@ export const scheduleBlocks = sqliteTable(
     startTime: text("start_time").notNull(),
     endTime: text("end_time").notNull(),
     appLink: text("app_link"),
+    eventDate: text("event_date"),
+    isImportant: integer("is_important", { mode: "boolean" }).notNull().default(false),
+    batchGroupId: text("batch_group_id"),
     status: text("status").notNull().default("upcoming"),
     createdAt: text("created_at").notNull(),
   },
-  (table) => [index("idx_schedule_blocks_start").on(table.startTime)],
+  (table) => [
+    index("idx_schedule_blocks_start").on(table.startTime),
+    index("idx_schedule_blocks_week_importance").on(table.eventDate, table.isImportant, table.startTime),
+  ],
 );
 
 export const deviceActivityLogs = sqliteTable(

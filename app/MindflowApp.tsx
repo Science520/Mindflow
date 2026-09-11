@@ -28,6 +28,8 @@ type Task = {
   estimated_minutes: number;
   scheduled_start_time: string | null;
   scheduled_end_time: string | null;
+  fixed_date: string | null;
+  batch_group_id: string | null;
 };
 
 type RestPreference = {
@@ -47,7 +49,13 @@ type ScheduleBlock = {
   end_time: string;
   app_link: string | null;
   status: string;
+  event_date: string;
+  is_important: boolean;
+  batch_group_id: string | null;
 };
+
+type WeekDay = { date: string; weekday: number; blocks: ScheduleBlock[] };
+type WeekSchedule = { week_start: string; week_end: string; days: WeekDay[] };
 
 type Diary = {
   id: string;
@@ -80,14 +88,16 @@ type Suggestion = { label: string; action_text: string };
 type BootstrapData = {
   tasks: Task[];
   rest_preferences: RestPreference[];
-  schedule: ScheduleBlock[];
   diary: Diary | null;
   settings: Record<string, string>;
   messages: ChatMessage[];
   recordings: Recording[];
   today_theme: string;
-  task_harness: { model: string; enabled: boolean };
 };
+
+function clientDateKey(date = new Date()) {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
+}
 
 function formatScore(score: number) {
   return Number.isInteger(score) ? String(score) : score.toFixed(1);
@@ -202,16 +212,15 @@ export function MindflowApp() {
   const [recordingsOpen, setRecordingsOpen] = useState(false);
   const [recordingBusy, setRecordingBusy] = useState(false);
   const [editingBlock, setEditingBlock] = useState<ScheduleBlock | null>(null);
+  const [weekSchedule, setWeekSchedule] = useState<WeekSchedule | null>(null);
   const [scoreEditing, setScoreEditing] = useState(false);
   const [linkEditor, setLinkEditor] = useState<{ kind: "task" | "block"; id: string; title: string; value: string } | null>(null);
   const [linkSaving, setLinkSaving] = useState(false);
-  const [harnessDraft, setHarnessDraft] = useState("");
-  const [harnessBusy, setHarnessBusy] = useState(false);
-  const [harnessResult, setHarnessResult] = useState("");
   const [restRatingTask, setRestRatingTask] = useState<Task | null>(null);
   const [newTask, setNewTask] = useState({
     title: "",
     category: "work" as TaskCategory,
+    date: clientDateKey(),
     time: "15:10",
     minutes: 30,
     appLink: "",
@@ -234,12 +243,14 @@ export function MindflowApp() {
 
   const loadData = useCallback(async () => {
     try {
-      const [bootstrap, suggestionData] = await Promise.all([
+      const [bootstrap, suggestionData, weekData] = await Promise.all([
         requestJson<BootstrapData>("/api/v1/bootstrap"),
         requestJson<{ suggestions: Suggestion[] }>("/api/v1/ui/suggestions"),
+        requestJson<WeekSchedule>(`/api/v1/schedule/week?start=${clientDateKey()}`),
       ]);
       setData(bootstrap);
       setSuggestions(suggestionData.suggestions);
+      setWeekSchedule(weekData);
       setDiaryDraft(bootstrap.diary?.user_written_content || "");
     } catch (error) {
       showToast(error instanceof Error ? error.message : "数据加载失败");
@@ -264,8 +275,11 @@ export function MindflowApp() {
 
   const upcomingTasks = useMemo(() => {
     const now = clock.getHours() * 60 + clock.getMinutes();
+    const today = clientDateKey(clock);
     return data?.tasks.filter((task) => {
       if (!["work", "rest", "sleep"].includes(task.category)) return false;
+      if (task.fixed_date && task.fixed_date < today) return false;
+      if (task.fixed_date && task.fixed_date > today) return true;
       const end = timeMinutes(task.scheduled_end_time);
       return end === null || end >= now;
     }) || [];
@@ -401,10 +415,12 @@ export function MindflowApp() {
           scheduled_end_time: end.toTimeString().slice(0, 5),
           estimated_minutes: newTask.minutes,
           app_link: normalizeAppLink(newTask.appLink) || null,
+          event_date: newTask.date,
+          is_important: true,
         }),
       });
-      setNewTask({ title: "", category: "work", time: "15:10", minutes: 30, appLink: "" });
-      showToast("已加入今天，排程会自动保持松弛度。");
+      setNewTask({ title: "", category: "work", date: clientDateKey(), time: "15:10", minutes: 30, appLink: "" });
+      showToast("已加入安排，预估时长已写入时间盒。");
       await loadData();
     } catch (error) {
       showToast(error instanceof Error ? error.message : "安排没有保存");
@@ -597,7 +613,7 @@ export function MindflowApp() {
     event.preventDefault();
     if (!editingBlock) return;
     try {
-      const result = await requestJson<{ block: ScheduleBlock }>(`/api/v1/schedule/blocks/${editingBlock.id}`, {
+      await requestJson<{ block: ScheduleBlock }>(`/api/v1/schedule/blocks/${editingBlock.id}`, {
         method: "PATCH",
         body: JSON.stringify({
           title: editingBlock.title,
@@ -605,36 +621,15 @@ export function MindflowApp() {
           start_time: editingBlock.start_time,
           end_time: editingBlock.end_time,
           app_link: normalizeAppLink(editingBlock.app_link || "") || null,
+          event_date: editingBlock.event_date,
+          is_important: true,
         }),
       });
-      setData((current) => current ? {
-        ...current,
-        schedule: current.schedule.map((block) => block.id === result.block.id ? result.block : block),
-      } : current);
       setEditingBlock(null);
-      showToast("时间线已更新，关联事务也同步了");
+      showToast("本周安排已更新，关联事务也同步了");
       await loadData();
     } catch (error) {
-      showToast(error instanceof Error ? error.message : "时间线没有保存");
-    }
-  }
-
-  async function runTaskHarness() {
-    if (!harnessDraft.trim() || harnessBusy) return;
-    setHarnessBusy(true);
-    try {
-      const result = await requestJson<{ created_tasks: Task[]; task_engine: string; analyzed_count: number }>("/api/v1/harness/task-plan", {
-        method: "POST",
-        body: JSON.stringify({ text: harnessDraft, source: "任务判断试验台" }),
-      });
-      setHarnessResult(result.created_tasks.length
-        ? `${result.task_engine} 识别并新增 ${result.created_tasks.length} 项：${result.created_tasks.map((task) => task.title).join("、")}`
-        : `${result.task_engine} 判断完成，没有发现未添加的新任务。`);
-      if (result.created_tasks.length) await loadData();
-    } catch (error) {
-      setHarnessResult(error instanceof Error ? error.message : "任务判断没有完成");
-    } finally {
-      setHarnessBusy(false);
+      showToast(error instanceof Error ? error.message : "本周安排没有保存");
     }
   }
 
@@ -738,6 +733,7 @@ export function MindflowApp() {
                     <div className="task-topline">
                       <span className={`category-tag is-${task.category}`}>{categoryCopy[task.category].label}</span>
                       <span className={`status-label is-${task.status}`}>{statusCopy[task.status]}</span>
+                      {task.batch_group_id && <span className="batch-label">琐事集中处理</span>}
                     </div>
                     <h3>{task.title}</h3>
                     <DotScale compact value={task.importance_dots} onChange={(dots) => void updateImportance(task, dots)} label={`${task.title}的重要度`} />
@@ -786,8 +782,8 @@ export function MindflowApp() {
 
         <div className="right-stack">
           <button className="calendar-trigger" type="button" onClick={() => setDrawerOpen(true)}>
-            <span className="calendar-icon">19</span>
-            <span><small>日历与时间规划</small><strong>查看并调整今天</strong></span>
+            <span className="calendar-icon" data-month={clock.toLocaleDateString("en-US", { month: "short", timeZone: "Asia/Shanghai" }).toUpperCase()}>{clock.toLocaleDateString("zh-CN", { day: "2-digit", timeZone: "Asia/Shanghai" })}</span>
+            <span><small>日历与时间规划</small><strong>查看本周重要时间</strong></span>
             <span className="trigger-arrow">↗</span>
           </button>
 
@@ -843,7 +839,7 @@ export function MindflowApp() {
           </section>
 
           <section className="chat-console">
-            <div className="chat-status"><span className="assistant-avatar">M</span><span><small>MINDFLOW 正在听 · {data?.task_harness.enabled ? data.task_harness.model : "本地任务判断"}</small><strong>{activeTask ? `当前：${activeTask.title}` : "今天没有必须赶上的事"}</strong></span></div>
+            <div className="chat-status"><span className="assistant-avatar">M</span><span><small>MINDFLOW 正在听 · 语音与文字会自动整理</small><strong>{activeTask ? `当前：${activeTask.title}` : "今天没有必须赶上的事"}</strong></span></div>
             <div className="suggestion-row">
               {suggestions.slice(0, 3).map((suggestion) => (
                 <button type="button" key={suggestion.label} onClick={() => setChatDraft(suggestion.action_text)}>{suggestion.label}</button>
@@ -869,44 +865,53 @@ export function MindflowApp() {
           <button className="drawer-scrim" type="button" aria-label="关闭设置" onClick={() => setDrawerOpen(false)} />
           <aside className="calendar-drawer">
             <div className="drawer-header">
-              <div><span className="eyebrow">PLAN / 08.19</span><h2>让今天保持可调整</h2></div>
+              <div><span className="eyebrow">PLAN / {clientDateKey(clock).slice(5).replace("-", ".")}</span><h2>让这一周清楚、可调整</h2></div>
               <button type="button" onClick={() => setDrawerOpen(false)} aria-label="关闭">×</button>
             </div>
             <div className="drawer-scroll">
-              <section className="drawer-section">
-                <div className="drawer-section-title"><span>01</span><div><h3>今日时间线</h3><p>所有安排都会向后推算，不制造逾期。</p></div></div>
-                <div className="drawer-schedule">
-                  {data?.schedule.map((block) => (
-                    editingBlock?.id === block.id ? (
-                      <form className="drawer-block-edit" key={block.id} onSubmit={(event) => void saveScheduleBlock(event)}>
-                        <input type="time" aria-label="开始时间" value={editingBlock.start_time} onChange={(event) => setEditingBlock({ ...editingBlock, start_time: event.target.value })} />
-                        <input aria-label="安排名称" value={editingBlock.title} onChange={(event) => setEditingBlock({ ...editingBlock, title: event.target.value })} />
-                        <select aria-label="安排类型" value={editingBlock.block_type} onChange={(event) => setEditingBlock({ ...editingBlock, block_type: event.target.value as TaskCategory })}><option value="work">办公</option><option value="entertainment">娱乐</option><option value="rest">休息</option><option value="sleep">睡眠</option></select>
-                        <input type="time" aria-label="结束时间" value={editingBlock.end_time} onChange={(event) => setEditingBlock({ ...editingBlock, end_time: event.target.value })} />
-                        <div className="block-link-editor"><AppLinkPicker compact value={editingBlock.app_link || ""} onChange={(value) => setEditingBlock({ ...editingBlock, app_link: value })} /></div>
-                        <div className="block-edit-actions"><button type="submit">保存</button><button type="button" onClick={() => setEditingBlock(null)}>取消</button></div>
-                      </form>
-                    ) : (
-                      <div className="drawer-block-row" key={block.id}>
-                        <button type="button" title="双击修改" onDoubleClick={() => setEditingBlock({ ...block })} className={`drawer-block is-${block.block_type}`}>
-                          <span>{block.start_time}</span><i /><strong>{block.title}</strong><small>{block.end_time}</small>
-                        </button>
-                        <button className={block.app_link ? "block-link-button has-link" : "block-link-button"} type="button" title={getAppLinkLabel(block.app_link)} onClick={() => setLinkEditor({ kind: "block", id: block.id, title: block.title, value: block.app_link || "" })}>↗</button>
-                      </div>
-                    )
-                  ))}
+              <section className="drawer-section week-section">
+                <div className="drawer-section-title"><span>01</span><div><h3>一周重要时间表</h3><p>{weekSchedule ? `${weekSchedule.week_start} — ${weekSchedule.week_end}` : "正在读取本周安排"} · 会议、课程与重要事项优先占位。</p></div></div>
+                <div className="week-table-wrap">
+                  <div className="week-table" role="table" aria-label="本周重要时间">
+                    {(weekSchedule?.days || []).map((day) => (
+                      <section className={day.date === clientDateKey(clock) ? "week-day is-today" : "week-day"} key={day.date} role="columnheader">
+                        <header><strong>{["周一", "周二", "周三", "周四", "周五", "周六", "周日"][day.weekday - 1]}</strong><span>{day.date.slice(5).replace("-", "/")}</span></header>
+                        <div className="week-day-events">
+                          {day.blocks.length ? day.blocks.map((block) => (
+                            <article className={`week-event is-${block.block_type}`} key={block.id} onDoubleClick={() => setEditingBlock({ ...block })}>
+                              <time>{block.start_time}–{block.end_time}</time>
+                              <strong>{block.title}</strong>
+                              <div><span>{categoryCopy[block.block_type].label}</span><button type="button" title={getAppLinkLabel(block.app_link)} aria-label={`修改${block.title}的链接`} onClick={() => setLinkEditor({ kind: "block", id: block.id, title: block.title, value: block.app_link || "" })}>{block.app_link ? "↗" : "+"}</button></div>
+                            </article>
+                          )) : <p>暂无重要安排</p>}
+                        </div>
+                      </section>
+                    ))}
+                  </div>
                 </div>
-                <p className="edit-hint">双击任意时间块，可直接修改名称、类型和起止时间。</p>
+                {editingBlock && (
+                  <form className="drawer-block-edit week-block-edit" onSubmit={(event) => void saveScheduleBlock(event)}>
+                    <input type="date" aria-label="安排日期" value={editingBlock.event_date} onChange={(event) => setEditingBlock({ ...editingBlock, event_date: event.target.value })} />
+                    <input type="time" aria-label="开始时间" value={editingBlock.start_time} onChange={(event) => setEditingBlock({ ...editingBlock, start_time: event.target.value })} />
+                    <input aria-label="安排名称" value={editingBlock.title} onChange={(event) => setEditingBlock({ ...editingBlock, title: event.target.value })} />
+                    <select aria-label="安排类型" value={editingBlock.block_type} onChange={(event) => setEditingBlock({ ...editingBlock, block_type: event.target.value as TaskCategory })}><option value="work">办公</option><option value="entertainment">娱乐</option><option value="rest">休息</option><option value="sleep">睡眠</option></select>
+                    <input type="time" aria-label="结束时间" value={editingBlock.end_time} onChange={(event) => setEditingBlock({ ...editingBlock, end_time: event.target.value })} />
+                    <div className="block-link-editor"><AppLinkPicker compact value={editingBlock.app_link || ""} onChange={(value) => setEditingBlock({ ...editingBlock, app_link: value })} /></div>
+                    <div className="block-edit-actions"><button type="submit">保存</button><button type="button" onClick={() => setEditingBlock(null)}>取消</button></div>
+                  </form>
+                )}
+                <p className="edit-hint">双击卡片可修改日期、名称、类型、起止时间和入口。</p>
               </section>
               <section className="drawer-section">
                 <div className="drawer-section-title"><span>02</span><div><h3>添加工作 / 娱乐</h3><p>只添加确定要占用时间的事情。</p></div></div>
                 <form className="task-form" onSubmit={(event) => void addTask(event)}>
                   <label className="wide-field"><span>事情</span><input value={newTask.title} onChange={(event) => setNewTask((value) => ({ ...value, title: event.target.value }))} placeholder="例如：整理访谈问题" /></label>
                   <label><span>类型</span><select value={newTask.category} onChange={(event) => setNewTask((value) => ({ ...value, category: event.target.value as TaskCategory }))}><option value="work">办公</option><option value="entertainment">娱乐</option><option value="rest">休息</option><option value="sleep">睡眠</option></select></label>
+                  <label><span>日期</span><input type="date" value={newTask.date} onChange={(event) => setNewTask((value) => ({ ...value, date: event.target.value }))} /></label>
                   <label><span>开始</span><input type="time" value={newTask.time} onChange={(event) => setNewTask((value) => ({ ...value, time: event.target.value }))} /></label>
                   <label><span>分钟</span><input type="number" min="5" max="480" value={newTask.minutes} onChange={(event) => setNewTask((value) => ({ ...value, minutes: Number(event.target.value) }))} /></label>
                   <div className="wide-field app-picker field-group"><span>网页 / 软件链接</span><AppLinkPicker value={newTask.appLink} onChange={(value) => setNewTask((current) => ({ ...current, appLink: value }))} /></div>
-                  <button className="add-task-button" type="submit">加入今天 ↗</button>
+                  <button className="add-task-button" type="submit">加入安排 ↗</button>
                 </form>
               </section>
               <section className="drawer-section">
@@ -939,15 +944,6 @@ export function MindflowApp() {
                       <button type="button" key={value} className={data?.settings.break_bias === value ? "active" : ""} onClick={() => void updateSetting("break_bias", value)}>{label}</button>
                     ))}
                   </div>
-                </div>
-              </section>
-              <section className="drawer-section">
-                <div className="drawer-section-title"><span>05</span><div><h3>任务判断试验台</h3><p>输入一段自然语言，检查是否会识别新任务并按当前时钟排进空档。</p></div></div>
-                <div className="harness-card">
-                  <div className="harness-meta"><span>{data?.task_harness.enabled ? `GPT · ${data.task_harness.model}` : "本地规则回退"}</span><small>{clock.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })} 起排</small></div>
-                  <textarea rows={4} value={harnessDraft} onChange={(event) => setHarnessDraft(event.target.value)} placeholder="例如：我今天必须回复导师邮件，然后想散步 15 分钟。" />
-                  <button type="button" disabled={!harnessDraft.trim() || harnessBusy} onClick={() => void runTaskHarness()}>{harnessBusy ? "判断中…" : "判断并加入今天 ↗"}</button>
-                  {harnessResult && <p>{harnessResult}</p>}
                 </div>
               </section>
             </div>

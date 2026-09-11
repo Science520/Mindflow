@@ -24,3 +24,31 @@ export function minutesFromClock(value: string | null | undefined) {
   if (!match) return null;
   return Number(match[1]) * 60 + Number(match[2]);
 }
+
+function parseDateKey(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const date = new Date(`${value}T12:00:00Z`);
+  return Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value ? null : date;
+}
+
+function utcDateKey(date: Date) {
+  return date.toISOString().slice(0, 10);
+}
+
+export function weekStartDateKey(value = localDateKey()) {
+  const date = parseDateKey(value);
+  if (!date) throw new Error("日期格式需要是 YYYY-MM-DD");
+  const mondayOffset = (date.getUTCDay() + 6) % 7;
+  date.setUTCDate(date.getUTCDate() - mondayOffset);
+  return utcDateKey(date);
+}
+
+export function weekDateKeys(value = localDateKey()) {
+  const monday = parseDateKey(weekStartDateKey(value));
+  if (!monday) return [];
+  return Array.from({ length: 7 }, (_, index) => {
+    const date = new Date(monday);
+    date.setUTCDate(date.getUTCDate() + index);
+    return utcDateKey(date);
+  });
+}
