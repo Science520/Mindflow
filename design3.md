@@ -196,7 +196,7 @@ ON schedule_blocks(event_date, is_important, start_time);
 - [x] 失败测试已建立。
 - [x] Drizzle Schema 与 SQL migration 已生成并检查。
 - [x] API、前端与样式实现完成。
-- [ ] Luna 真实请求烟雾测试通过。
+- [x] Luna 真实请求烟雾测试通过（3 个结构化任务；固定会议与两项琐事识别正确；未落库）。
 - [x] lint、类型、测试、build 通过。
-- [ ] GitHub 私有仓库已推送。
-- [ ] 既有私有 Sites 站点已部署并校验。
+- [x] GitHub 私有仓库已推送。
+- [x] 既有私有 Sites 站点已部署并校验，生产环境变量修订为 1。
